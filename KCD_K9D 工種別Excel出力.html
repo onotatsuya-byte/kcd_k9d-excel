@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KCD 工種別Excel出力</title>
+<meta name="claude:search" content="建築みつも郎のKCD・K9Dファイルを読み込み、階層1の工種一覧から選んだ工種の明細（階層2〜4）をExcelに書き出すツール。工種ごとにタブを分け、左上に工事名称、右上に出力日を入れる。積算・実行予算の内訳書を工種別Excelにする変換ツール。">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 積算担当の事務ツール。正確・迷わせない
+   IDEA: 内訳書の「目次」から工種を選び、工種ごとの帳票に綴じ直す
+   PICTURE: 投入口→工種目次（チェック）→選んだ工種の明細プレビュー
+   COLOUR and TYPE: 空色の帯・濃紺の文字・出力ボタンだけ緑（Excelの見出し色）。Outfit＋Noto Sans JP
+   LAYOUT: 上に投入と設定、下に目次と明細を2列。900px以下は縦積み */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e6eef7);--mut:light-dark(#5a6b80,#9fb0c4);--line:light-dark(#dbe4ee,#1f3550);--sky:#4fb3e8;--soft:light-dark(#f2f7fb,#10263d);--go:#14853d;--sel:light-dark(#e8f5fd,#14304b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans JP",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3.5vw,40px) max(5vw,16px)}.wrap{max-width:1240px;margin:0 auto}
+button{font:inherit;min-height:44px;padding:8px 16px;border-radius:8px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{background:var(--sky);color:#0b1726}
+h1{font:600 clamp(26px,4vw,40px)/1.1 Outfit,"Noto Sans JP",sans-serif;margin:0 0 6px;text-wrap:balance}
+.top p{margin:0;max-width:66ch;font-size:15px}
+.drop{display:block;position:relative;margin-top:18px;background:#fff;color:#10223a;border:2px dashed #10223a66;border-radius:10px;padding:16px 18px;cursor:pointer;transition:border-color .15s}
+.drop:hover,.drop.over{border-color:#10223a}.drop:focus-within{outline:3px solid #10223a;outline-offset:2px}
+.drop input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%}
+.drop b{font-size:16px}.drop .fn{font-size:14px;color:#5a6b80;overflow-wrap:anywhere}.drop.done{border-style:solid}
+.err{margin-top:12px;background:#fff;color:#b3261e;border-radius:8px;padding:10px 14px;display:none}
+.set{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:12px;margin-top:14px}
+.set .wide{grid-column:1/-1}.set small{font-size:13px;color:#10223a;opacity:.8}
+.set label{font-size:13px;font-weight:500;display:block}
+.set input{width:100%;font:16px "Noto Sans JP",sans-serif;padding:9px 10px;border-radius:8px;border:1.5px solid #10223a55;background:#fff;color:#10223a}
+@media(max-width:600px){.set{grid-template-columns:1fr}}
+</style>
+<header class="band top"><div class="wrap">
+  <h1>KCD・K9D 工種別Excel出力</h1>
+  <p>建築みつも郎のファイルを読み込むと、階層1の工種が一覧になります。工種を選んで出力すると、その工種の下の明細（階層2〜4）を工種ごとのタブにしたExcelができます。</p>
+  <label class="drop" id="drop"><input type="file" id="file" accept=".kcd,.k9d,.KCD,.K9D"><b>KCD／K9Dファイルをここにドロップ（またはクリックして選択）</b><div class="fn" id="fn">ファイルはこの画面の中だけで読み込み、外部には送りません</div></label>
+  <div class="err" id="err"></div>
+  <div class="set" id="set" hidden>
+    <div><label for="pname">工事名称（Excelの左上）</label><input id="pname"></div>
+    <div><label for="odate">出力日（Excelの右上）</label><input id="odate" type="date"></div>
+    <div class="wide"><label for="hl">行を薄黄色にする文字（名称・規格・備考に含む行。複数は「、」かスペースで区切る）</label><input id="hl" placeholder="例：■7/27、■8/10"><small>全角・半角の違いは区別しません。前回入れた文字はこの端末に残ります。</small></div>
+  </div>
+</div></header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px;align-items:start}
+@media(max-width:900px){.main{grid-template-columns:1fr}}
+h2{font:600 20px/1.3 "Noto Sans JP",sans-serif;margin:0 0 10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.bar .sm{min-height:38px;padding:5px 12px;font-size:14px}
+.chk{font-size:14px;display:flex;gap:6px;align-items:center;color:var(--mut)}
+.list{border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.tr{display:grid;grid-template-columns:44px minmax(0,1fr) auto;align-items:center;border-top:1px solid var(--line);cursor:pointer}
+.tr:first-child{border-top:0}.tr.on{background:var(--sel)}.tr:hover{background:var(--soft)}
+.tr input{width:20px;height:20px;margin:0 auto;accent-color:var(--go)}
+.tr .nm{padding:9px 4px;font-size:15px;overflow-wrap:anywhere}.tr .nm small{display:block;color:var(--mut);font-size:13px}
+.tr .am{padding:9px 12px;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;font-size:14px}
+.tr.empty .nm{color:var(--mut)}
+.go{background:var(--go);border-color:var(--go);color:#fff;font-weight:700;padding:10px 22px}
+.go:disabled{opacity:.45;cursor:not-allowed}
+.note{font-size:14px;color:var(--mut);margin:8px 0 0}
+.pv{border:1px solid var(--line);border-radius:10px;overflow:auto;max-height:70vh}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th{position:sticky;top:0;background:#00d000;color:#06210d;font-weight:500;padding:5px 8px;border:1px solid #2a7a3a;white-space:nowrap}
+td{padding:4px 8px;border:1px solid var(--line);vertical-align:top}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+td.u{text-align:center;white-space:nowrap}
+tr.sub td{font-weight:700;background:light-dark(#dce6f1,#1d3350)}tr.hd td{font-weight:700}tr.hl td{background:light-dark(#ffff99,#4a4416)}
+.empty-st{padding:40px 16px;text-align:center;color:var(--mut)}
+</style>
+<main class="band"><div class="wrap main" id="main" hidden>
+  <section>
+    <h2>階層1の工種</h2>
+    <div class="bar">
+      <button class="sm" id="all">すべて選択</button><button class="sm" id="none">選択解除</button>
+      <label class="chk"><input type="checkbox" id="showAll">明細のない行も表示</label>
+    </div>
+    <div class="list" id="list"></div>
+    <div class="bar" style="margin-top:14px"><button class="go" id="out" disabled>Excel出力</button><span id="cnt" class="note" style="margin:0"></span></div>
+    <p class="note" id="dlnote"></p>
+  </section>
+  <section>
+    <h2 id="pvh">明細プレビュー</h2>
+    <div class="pv" id="pv"><div class="empty-st">工種名をクリックすると、出力される明細をここに表示します</div></div>
+  </section>
+</div></main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script>
+// ===== KCD/K9D 解析・Excel生成（ブラウザ／Node共通） =====
+const KX = (() => {
+  const REC = 288, SC = 2560000;
+  const i32 = (d, o) => (d[o] | (d[o + 1] << 8) | (d[o + 2] << 16) | (d[o + 3] << 24));
+  const i64 = (d, o) => { const v = new DataView(d.buffer, d.byteOffset + o, 8).getBigInt64(0, true); return Number(v) / SC; };
+  const clean = s => s.replace(/\uFFFD/g, '').replace(/[\x00-\x1f]/g, '');
+  const seg = (d, o, max) => d.subarray(o + 1, o + 1 + Math.min(d[o], max));
+  const cat = (a, b) => { const r = new Uint8Array(a.length + b.length); r.set(a); r.set(b, a.length); return r; };
+  function findStart(d) {
+    const ok = p => p + REC <= d.length && i32(d, p - 7) === 1 && i32(d, p - 3) === 0 && i32(d, p + 281) === 1 && i32(d, p + 285) === 1 && d[p + 17] >= 1 && d[p + 17] <= 9;
+    for (const p of [3444, 1790]) if (ok(p)) return p;
+    for (let p = 7; p < Math.min(d.length - REC, 80000); p++) if (ok(p)) return p;
+    return -1;
+  }
+  function parse(buf, dec) {
+    const d = new Uint8Array(buf), D = b => clean(dec.decode(b));
+    const start = findStart(d);
+    if (start < 0) throw new Error('明細データの位置が見つかりませんでした。建築みつも郎のKCD／K9Dか確認してください。');
+    const po = d[672] > 0 ? 672 : 676;
+    const project = D(seg(d, po, 120)).trim() || D(seg(d, 1, 98)).trim();
+    const rows = [];
+    for (let p = start; p + 200 <= d.length; p += REC) {
+      const lv = d[p + 17], k = d[p + 21];
+      if (lv < 1 || lv > 9) break;
+      let nm = seg(d, p + 41, 53), un = seg(d, p + 112, 6);
+      if (d[p + 41] >= 53) nm = cat(nm, seg(d, p + 95, 16));
+      if (d[p + 41] >= 53 && d[p + 95] >= 16) { nm = cat(nm, un); un = new Uint8Array(0); } // 長い名称は単位欄まで続く
+      rows.push({ lv, kind: k, blank: d[p + 23] === 1, name: D(nm).trimEnd(), unit: D(un).trim(), spec: D(seg(d, p + 119, 50)).trimEnd(), rem: D(seg(d, p + 170, 20)).trimEnd(), qty: i64(d, p + 244), up: i64(d, p + 228), amt: i64(d, p + 32) });
+    }
+    // 階層1ごとにまとめる
+    const trades = [];
+    for (const r of rows) {
+      if (r.lv === 1) trades.push({ head: r, rows: [] });
+      else if (trades.length) trades[trades.length - 1].rows.push(r);
+    }
+    for (const t of trades) { while (t.rows.length && isEmpty(t.rows[t.rows.length - 1])) t.rows.pop(); }
+    return { project, trades, count: rows.length };
+  }
+  const isSub = r => [3, 4, 5, 6, 16].includes(r.kind);
+  const isNote = r => r.kind === 8;
+  const isEmpty = r => !r.name.trim() && !r.spec.trim() && !r.rem.trim();
+  // Excelに出す値（0は空欄、小計は金額のみ、コメント行は数値なし）
+  function cells(r) {
+    const z = v => (v ? Math.round(v * 1e4) / 1e4 : null);
+    if (isNote(r) || r.blank) return { qty: null, unit: '', up: null, amt: null };
+    if (isSub(r)) return { qty: null, unit: '', up: null, amt: z(r.amt) };
+    return { qty: z(r.qty), unit: r.unit, up: z(r.up), amt: z(r.amt) };
+  }
+  function sheetName(label, used) {
+    let s = label.normalize('NFC').replace(/^[●■★☆※・「【＜<]+/, '');
+    s = s.split(/[ 　★●☆※＊*（(]/)[0] || label;
+    s = s.replace(/[\[\]:*?\/\\：＊？／￥]/g, '').replace(/[」】＞>]$/, '').slice(0, 28) || 'Sheet';
+    let n = s, i = 2;
+    while (used.has(n)) n = `${s}(${i++})`;
+    used.add(n); return n;
+  }
+  // 小計行の式：同じ階層の明細行を、同等以上の集計行（小計<中計<大計<大大計）まで遡って合計（建築みつも郎の計算と同じ）
+  const RANK = { 3: 1, 16: 1, 4: 2, 5: 3, 6: 4 };
+  const tradeTitle = label => sheetName(label, new Set());
+  function calc(rows, first) {
+    const f = [], v = [];
+    rows.forEach((r, i) => {
+      if (!(r.kind in RANK)) return;
+      if (r.grand) { // 追加した大計：最上位の集計行を足す
+        const take = []; let cov = 0;
+        for (let j = i - 1; j >= 0; j--) { const x = rows[j]; if (x.lv !== r.lv || !(x.kind in RANK)) continue; if (!cov || RANK[x.kind] >= cov) { take.push(j); cov = RANK[x.kind]; } }
+        take.reverse();
+        f[i] = take.length ? take.map(j => `G${j + first}`).join('+') : '0';
+        v[i] = take.reduce((a, j) => a + v[j], 0); return;
+      }
+      const L = r.lv, inc = [];
+      for (let j = i - 1; j >= 0; j--) {
+        const x = rows[j];
+        if (x.lv < L) break;
+        if (x.kind in RANK) { if (x.lv === L && RANK[x.kind] >= RANK[r.kind]) break; continue; }
+        if (x.lv > L || isNote(x) || x.blank) continue;
+        inc.push(j);
+      }
+      inc.reverse();
+      // 連続行は範囲にまとめる（間に金額が空欄の行があってもつなぐ）
+      const parts = []; let s = null, e = null;
+      const neutral = j => !(rows[j].kind in RANK) && cells(rows[j]).amt == null;
+      for (const j of inc) {
+        if (s !== null) { let k = e + 1; while (k < j && neutral(k)) k++; if (k === j) { e = j; continue; } parts.push([s, e]); }
+        s = e = j;
+      }
+      if (s !== null) parts.push([s, e]);
+      const refs = parts.map(([a, b]) => a === b ? `G${a + first}` : `G${a + first}:G${b + first}`);
+      let fm = refs.length ? `SUM(${refs.join(',')})` : '0', sum = inc.reduce((a, j) => a + (cells(rows[j]).amt || 0), 0);
+      if (r.kind === 16 && r.qty !== 1) { fm = `${fm}*${r.qty}`; sum *= r.qty; }
+      f[i] = fm; v[i] = Math.round(sum * 1e4) / 1e4;
+    });
+    return { f, v };
+  }
+  // 出力する行：先頭に「工種名」、最後に小計がなければ【小計】、末尾に【大計】を追加
+  const mk = (o) => Object.assign({ lv: 2, kind: 0, blank: false, name: '', unit: '', spec: '', rem: '', qty: 0, up: 0, amt: 0 }, o);
+  function layout(t, first = 3) {
+    const rows = [mk({ kind: 8, name: `「${tradeTitle(t.head.name)}」`, head: true }), ...t.rows];
+    const L = rows.reduce((m, r) => r.head ? m : Math.min(m, r.lv), 99);
+    if (L < 99) {
+      const top = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.lv === L && !r.head);
+      const lastSub = Math.max(-1, ...top.filter(({ r }) => r.kind in RANK).map(({ i }) => i));
+      const lastDet = Math.max(-1, ...top.filter(({ r }) => !(r.kind in RANK) && !isNote(r) && !r.blank && r.name.trim()).map(({ i }) => i));
+      let end = lastDet;
+      while (end + 1 < rows.length && rows[end + 1].lv > L) end++; // 明細の下位階層も含めた後ろ
+      if (lastDet > lastSub) rows.splice(end + 1, 0, mk({ lv: L, kind: 3, name: '【小計】', synth: true }));
+      const last = [...rows].reverse().find(r => r.lv === L && !isNote(r) && !r.blank && !r.head);
+      if (last && !(last.kind in RANK && RANK[last.kind] >= 3)) rows.push(mk({ lv: L, kind: 5, name: '【大計】', synth: true, grand: true }));
+    }
+    const { f, v } = calc(rows, first);
+    rows.forEach((r, i) => { if (r.synth) r.amt = v[i] || 0; });
+    return { rows, f, v };
+  }
+  // 色付けする文字（全角半角を区別しない）
+  const nz = s => String(s || '').normalize('NFKC').replace(/\s+/g, '');
+  const keys = txt => String(txt || '').split(/[、,，\s]+/).map(nz).filter(Boolean);
+  const hit = (r, ks) => ks.length > 0 && !r.blank && ks.some(k => nz(r.name + '\u0001' + r.spec + '\u0001' + r.rem).includes(k));
+  async function build(ExcelJS, project, dateObj, picked, hlText) {
+    const ks = keys(hlText), HLFILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
+    const wb = new ExcelJS.Workbook();
+    const F = { name: 'ＭＳ Ｐゴシック', size: 10 };
+    const thin = { style: 'thin', color: { argb: 'FF000000' } }, hair = { style: 'hair', color: { argb: 'FF808080' } };
+    const SUBFILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
+    const used = new Set();
+    for (const t of picked) {
+      const ws = wb.addWorksheet(sheetName(t.head.name, used), { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:2' } });
+      ws.columns = [{ width: 38 }, { width: 34 }, { width: 18 }, { width: 6 }, { width: 10 }, { width: 12 }, { width: 14 }];
+      ws.getCell('A1').value = project; ws.getCell('A1').font = F;
+      const dc = ws.getCell('G1'); dc.value = dateObj; dc.numFmt = 'yyyy/m/d'; dc.font = F; dc.alignment = { horizontal: 'right' };
+      ['名称', '規格', '備考', '単位', '数量', '単価', '金額'].forEach((h, i) => {
+        const c = ws.getCell(2, i + 1); c.value = h; c.font = F; c.alignment = { horizontal: 'center', vertical: 'middle' };
+        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } }; c.border = { top: thin, bottom: thin, left: thin, right: thin };
+      });
+      let r = 3;
+      const { rows, f: fx, v: fv } = layout(t, 3);
+      rows.forEach((x, idx) => {
+        const v = cells(x), sub = isSub(x);
+        const vals = [x.blank ? '' : x.name, x.blank ? '' : x.spec, x.blank ? '' : x.rem, v.unit, v.qty, v.up, fx[idx] ? { formula: fx[idx], result: fv[idx] || 0 } : v.amt];
+        vals.forEach((val, i) => {
+          const c = ws.getCell(r, i + 1); c.value = val === '' ? null : val; c.font = sub || x.head ? { ...F, bold: true } : F;
+          c.border = { top: hair, bottom: hair, left: thin, right: thin };
+          if (sub) c.fill = SUBFILL; else if (hit(x, ks)) c.fill = HLFILL;
+        });
+        ws.getCell(r, 1).alignment = { indent: Math.max(0, x.lv - 2) };
+        ws.getCell(r, 4).alignment = { horizontal: 'center' };
+        ws.getCell(r, 5).numFmt = 'General';
+        ws.getCell(r, 6).numFmt = '#,##0;-#,##0'; ws.getCell(r, 7).numFmt = '#,##0;-#,##0';
+        r++;
+      });
+      for (let i = 1; i <= 7; i++) { const c = ws.getCell(r - 1 < 3 ? 2 : r - 1, i); c.border = { ...c.border, bottom: thin }; }
+    }
+    return wb.xlsx.writeBuffer();
+  }
+  return { parse, build, layout, keys, hit, cells, isSub, isNote, sheetName };
+})();
+if (typeof module !== 'undefined') module.exports = KX;
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const yen = v => v ? Math.round(v).toLocaleString('ja-JP') : '';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const today = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+let data = null, fname = '', picked = new Set(), cur = -1, downloads = null;
+if (window.claude && claude.use) claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
+
+function err(m) { const e = $('err'); e.textContent = m || ''; e.style.display = m ? 'block' : 'none'; }
+async function load(f) {
+  err('');
+  try {
+    data = KX.parse(await f.arrayBuffer(), new TextDecoder('shift_jis'));
+    fname = f.name.replace(/\.(kcd|k9d)$/i, '');
+    $('fn').textContent = `${f.name}　（${data.count.toLocaleString()}行・階層1 ${data.trades.length}行）`;
+    $('drop').classList.add('done');
+    $('pname').value = data.project; $('odate').value = today();
+    $('set').hidden = false; $('main').hidden = false;
+    picked = new Set(); cur = -1; renderList(); renderPv();
+  } catch (e) { err(e.message); }
+}
+function visible() { return data.trades.map((t, i) => ({ t, i })).filter(({ t }) => $('showAll').checked || t.rows.length); }
+function renderList() {
+  $('list').innerHTML = visible().map(({ t, i }) => `<div class="tr${picked.has(i) ? ' on' : ''}${t.rows.length ? '' : ' empty'}" data-i="${i}">
+    <input type="checkbox" aria-label="${esc(t.head.name)}を選択" ${picked.has(i) ? 'checked' : ''} ${t.rows.length ? '' : 'disabled'}>
+    <div class="nm">${esc(t.head.name) || '（空行）'}<small>${t.rows.length ? t.rows.length + '行' : '明細なし'}</small></div>
+    <div class="am">${yen(t.head.amt)}</div></div>`).join('') || '<div class="empty-st">階層1の行がありません</div>';
+  $('out').disabled = !picked.size;
+  $('cnt').textContent = picked.size ? `${picked.size}工種を選択中` : '工種を選んでください';
+}
+function renderPv() {
+  if (cur < 0) { $('pvh').textContent = '明細プレビュー'; $('pv').innerHTML = '<div class="empty-st">工種名をクリックすると、出力される明細をここに表示します</div>'; return; }
+  const t = data.trades[cur];
+  $('pvh').textContent = `明細プレビュー：${t.head.name}`;
+  $('pv').innerHTML = `<table><thead><tr><th>名称</th><th>規格</th><th>備考</th><th>単位</th><th>数量</th><th>単価</th><th>金額</th></tr></thead><tbody>${KX.layout(t).rows.map(x => { const hl = !KX.isSub(x) && KX.hit(x, KX.keys($('hl').value));
+    const v = KX.cells(x), b = x.blank;
+    return `<tr class="${KX.isSub(x) ? 'sub' : x.head ? 'hd' : ''}${hl ? ' hl' : ''}"><td style="padding-left:${8 + Math.max(0, x.lv - 2) * 16}px">${b ? '' : esc(x.name)}</td><td>${b ? '' : esc(x.spec)}</td><td>${b ? '' : esc(x.rem)}</td><td class="u">${esc(v.unit)}</td><td class="n">${v.qty ?? ''}</td><td class="n">${yen(v.up)}</td><td class="n">${yen(v.amt)}</td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+$('list').addEventListener('click', e => {
+  const row = e.target.closest('.tr'); if (!row) return;
+  const i = +row.dataset.i, t = data.trades[i];
+  if (e.target.matches('input')) { if (e.target.checked) picked.add(i); else picked.delete(i); }
+  else if (t.rows.length) { if (picked.has(i) && cur === i) picked.delete(i); else picked.add(i); }
+  if (t.rows.length) cur = i;
+  renderList(); renderPv();
+});
+$('all').onclick = () => { data.trades.forEach((t, i) => t.rows.length && picked.add(i)); renderList(); };
+$('none').onclick = () => { picked.clear(); renderList(); };
+$('showAll').onchange = renderList;
+try { $('hl').value = localStorage.getItem('kcdx-hl') || ''; } catch (e) {}
+$('hl').addEventListener('input', () => { try { localStorage.setItem('kcdx-hl', $('hl').value); } catch (e) {} if (data) renderPv(); });
+$('file').onchange = e => e.target.files[0] && load(e.target.files[0]);
+const dz = $('drop');
+['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => dz.addEventListener(ev, () => dz.classList.remove('over')));
+dz.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) load(f); });
+
+$('out').onclick = async () => {
+  if (!picked.size) return;
+  if (!window.ExcelJS) { err('Excel作成ライブラリを読み込めませんでした。ページを再読み込みしてください。'); return; }
+  const list = [...picked].sort((a, b) => a - b).map(i => data.trades[i]);
+  const [y, m, d] = ($('odate').value || today()).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  $('out').disabled = true; $('dlnote').textContent = 'Excelを作成しています…';
+  try {
+    const buf = await KX.build(ExcelJS, $('pname').value.trim(), dt, list, $('hl').value);
+    const name = `${fname}_工種別_${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}.xlsx`.replace(/[\\/:*?"<>|]/g, '');
+    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    if (downloads) { await downloads.save({ filename: name, data: blob }); }
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+    $('dlnote').textContent = `${name}（${list.length}タブ）を出力しました`;
+  } catch (e) { $('dlnote').textContent = '保存できませんでした：' + (e && e.message ? e.message : e); }
+  $('out').disabled = false;
+};
+}
+</script>
+</body>
+</html>
