@@ -34,19 +34,21 @@ h1{font:600 clamp(26px,4vw,40px)/1.1 Outfit,"Noto Sans JP",sans-serif;margin:0 0
 .drop b{font-size:16px}.drop .fn{font-size:14px;color:#5a6b80;overflow-wrap:anywhere}.drop.done{border-style:solid}
 .err{margin-top:12px;background:#fff;color:#b3261e;border-radius:8px;padding:10px 14px;display:none}
 .set{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:12px;margin-top:14px}
-.set .wide{grid-column:1/-1}.set small{font-size:13px;color:#10223a;opacity:.8}
+.set .wide{grid-column:1/-1}.set .lb{font-size:13px;font-weight:500;display:block}.cols{display:flex;gap:18px;align-items:center;min-height:44px;font-size:15px}.cols label{display:flex;gap:6px;align-items:center;font-size:15px;font-weight:500;cursor:pointer}.cols input{width:20px;height:20px;accent-color:#10223a}.set small{font-size:13px;color:#10223a;opacity:.8}
 .set label{font-size:13px;font-weight:500;display:block}
 .set input{width:100%;font:16px "Noto Sans JP",sans-serif;padding:9px 10px;border-radius:8px;border:1.5px solid #10223a55;background:#fff;color:#10223a}
 @media(max-width:600px){.set{grid-template-columns:1fr}}
 </style>
 <header class="band top"><div class="wrap">
   <h1>KCD・K9D 工種別Excel出力</h1>
-  <p>建築みつも郎のファイルを読み込むと、階層1の工種が一覧になります。工種を選んで出力すると、その工種の下の明細（階層2〜4）を工種ごとのタブにしたExcelができます。</p>
+  <p>建築みつも郎のファイルを読み込むと、階層1の工種が一覧になります。工種を選んで出力すると、その工種の下の明細（階層2〜4）を工種ごとに1ファイルずつExcelに保存します。</p>
   <label class="drop" id="drop"><input type="file" id="file" accept=".kcd,.k9d,.KCD,.K9D"><b>KCD／K9Dファイルをここにドロップ（またはクリックして選択）</b><div class="fn" id="fn">ファイルはこの画面の中だけで読み込み、外部には送りません</div></label>
   <div class="err" id="err"></div>
   <div class="set" id="set" hidden>
     <div><label for="pname">工事名称（Excelの左上）</label><input id="pname"></div>
     <div><label for="odate">出力日（Excelの右上）</label><input id="odate" type="date"></div>
+    <div><label for="xname">Excelファイル名（＋工種名＋日付で保存）</label><input id="xname" placeholder="例：〇〇ビル 実行予算"></div>
+    <div><span class="lb">出力する列</span><div class="cols"><label><input type="checkbox" id="cRem" checked>備考</label><label><input type="checkbox" id="cPrice">単価・金額</label></div></div>
     <div class="wide"><label for="hl">行を薄黄色にする文字（名称・規格・備考に含む行。複数は「、」かスペースで区切る）</label><input id="hl" placeholder="例：■7/27、■8/10"><small>全角・半角の違いは区別しません。前回入れた文字はこの端末に残ります。</small></div>
   </div>
 </div></header>
@@ -155,7 +157,7 @@ const KX = (() => {
   // 小計行の式：同じ階層の明細行を、同等以上の集計行（小計<中計<大計<大大計）まで遡って合計（建築みつも郎の計算と同じ）
   const RANK = { 3: 1, 16: 1, 4: 2, 5: 3, 6: 4 };
   const tradeTitle = label => sheetName(label, new Set());
-  function calc(rows, first) {
+  function calc(rows, first, AC = 'G') {
     const f = [], v = [];
     rows.forEach((r, i) => {
       if (!(r.kind in RANK)) return;
@@ -163,7 +165,7 @@ const KX = (() => {
         const take = []; let cov = 0;
         for (let j = i - 1; j >= 0; j--) { const x = rows[j]; if (x.lv !== r.lv || !(x.kind in RANK)) continue; if (!cov || RANK[x.kind] >= cov) { take.push(j); cov = RANK[x.kind]; } }
         take.reverse();
-        f[i] = take.length ? take.map(j => `G${j + first}`).join('+') : '0';
+        f[i] = take.length ? take.map(j => `${AC}${j + first}`).join('+') : '0';
         v[i] = take.reduce((a, j) => a + v[j], 0); return;
       }
       const L = r.lv, inc = [];
@@ -183,7 +185,7 @@ const KX = (() => {
         s = e = j;
       }
       if (s !== null) parts.push([s, e]);
-      const refs = parts.map(([a, b]) => a === b ? `G${a + first}` : `G${a + first}:G${b + first}`);
+      const refs = parts.map(([a, b]) => a === b ? `${AC}${a + first}` : `${AC}${a + first}:${AC}${b + first}`);
       let fm = refs.length ? `SUM(${refs.join(',')})` : '0', sum = inc.reduce((a, j) => a + (cells(rows[j]).amt || 0), 0);
       if (r.kind === 16 && r.qty !== 1) { fm = `${fm}*${r.qty}`; sum *= r.qty; }
       f[i] = fm; v[i] = Math.round(sum * 1e4) / 1e4;
@@ -192,7 +194,7 @@ const KX = (() => {
   }
   // 出力する行：先頭に「工種名」、最後に小計がなければ【小計】、末尾に【大計】を追加
   const mk = (o) => Object.assign({ lv: 2, kind: 0, blank: false, name: '', unit: '', spec: '', rem: '', qty: 0, up: 0, amt: 0 }, o);
-  function layout(t, first = 3) {
+  function layout(t, first = 3, AC = 'G') {
     const rows = [mk({ kind: 8, name: `「${tradeTitle(t.head.name)}」`, head: true }), ...t.rows];
     const L = rows.reduce((m, r) => r.head ? m : Math.min(m, r.lv), 99);
     if (L < 99) {
@@ -205,7 +207,7 @@ const KX = (() => {
       const last = [...rows].reverse().find(r => r.lv === L && !isNote(r) && !r.blank && !r.head);
       if (last && !(last.kind in RANK && RANK[last.kind] >= 3)) rows.push(mk({ lv: L, kind: 5, name: '【大計】', synth: true, grand: true }));
     }
-    const { f, v } = calc(rows, first);
+    const { f, v } = calc(rows, first, AC);
     rows.forEach((r, i) => { if (r.synth) r.amt = v[i] || 0; });
     return { rows, f, v };
   }
@@ -213,43 +215,52 @@ const KX = (() => {
   const nz = s => String(s || '').normalize('NFKC').replace(/\s+/g, '');
   const keys = txt => String(txt || '').split(/[、,，\s]+/).map(nz).filter(Boolean);
   const hit = (r, ks) => ks.length > 0 && !r.blank && ks.some(k => nz(r.name + '\u0001' + r.spec + '\u0001' + r.rem).includes(k));
-  async function build(ExcelJS, project, dateObj, picked, hlText) {
+  // 出力する列（備考・単価金額は選択式）
+  function columns(opt) {
+    const C = [{ k: 'name', h: '名称', w: 38 }, { k: 'spec', h: '規格', w: 34 }];
+    if (opt.rem) C.push({ k: 'rem', h: '備考', w: 18 });
+    C.push({ k: 'unit', h: '単位', w: 6 }, { k: 'qty', h: '数量', w: 10 });
+    if (opt.price) C.push({ k: 'up', h: '単価', w: 12 }, { k: 'amt', h: '金額', w: 14 });
+    return C;
+  }
+  const colL = n => String.fromCharCode(64 + n);
+  // 1工種＝1ファイル
+  async function build(ExcelJS, project, dateObj, t, hlText, opt) {
+    opt = Object.assign({ rem: true, price: true }, opt || {});
     const ks = keys(hlText), HLFILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
     const wb = new ExcelJS.Workbook();
     const F = { name: 'ＭＳ Ｐゴシック', size: 10 };
     const thin = { style: 'thin', color: { argb: 'FF000000' } }, hair = { style: 'hair', color: { argb: 'FF808080' } };
     const SUBFILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
-    const used = new Set();
-    for (const t of picked) {
-      const ws = wb.addWorksheet(sheetName(t.head.name, used), { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:2' } });
-      ws.columns = [{ width: 38 }, { width: 34 }, { width: 18 }, { width: 6 }, { width: 10 }, { width: 12 }, { width: 14 }];
-      ws.getCell('A1').value = project; ws.getCell('A1').font = F;
-      const dc = ws.getCell('G1'); dc.value = dateObj; dc.numFmt = 'yyyy/m/d'; dc.font = F; dc.alignment = { horizontal: 'right' };
-      ['名称', '規格', '備考', '単位', '数量', '単価', '金額'].forEach((h, i) => {
-        const c = ws.getCell(2, i + 1); c.value = h; c.font = F; c.alignment = { horizontal: 'center', vertical: 'middle' };
-        c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } }; c.border = { top: thin, bottom: thin, left: thin, right: thin };
+    const C = columns(opt), N = C.length, ai = C.findIndex(c => c.k === 'amt'), AC = ai >= 0 ? colL(ai + 1) : null;
+    const ws = wb.addWorksheet(sheetName(t.head.name, new Set()), { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:2' } });
+    ws.columns = C.map(c => ({ width: c.w }));
+    ws.getCell('A1').value = project; ws.getCell('A1').font = F;
+    const dc = ws.getCell(1, N); dc.value = dateObj; dc.numFmt = 'yyyy/m/d'; dc.font = F; dc.alignment = { horizontal: 'right' };
+    C.forEach((col, i) => {
+      const c = ws.getCell(2, i + 1); c.value = col.h; c.font = F; c.alignment = { horizontal: 'center', vertical: 'middle' };
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } }; c.border = { top: thin, bottom: thin, left: thin, right: thin };
+    });
+    let r = 3;
+    const { rows, f: fx, v: fv } = layout(t, 3, AC || 'G');
+    rows.forEach((x, idx) => {
+      const v = cells(x), sub = isSub(x), b = x.blank;
+      const val = { name: b ? '' : x.name, spec: b ? '' : x.spec, rem: b ? '' : x.rem, unit: v.unit, qty: v.qty, up: v.up, amt: fx[idx] ? { formula: fx[idx], result: fv[idx] || 0 } : v.amt };
+      C.forEach((col, i) => {
+        const c = ws.getCell(r, i + 1), vv = val[col.k]; c.value = vv === '' ? null : vv; c.font = sub || x.head ? { ...F, bold: true } : F;
+        c.border = { top: hair, bottom: hair, left: thin, right: thin };
+        if (sub) c.fill = SUBFILL; else if (hit(x, ks)) c.fill = HLFILL;
+        if (col.k === 'unit') c.alignment = { horizontal: 'center' };
+        if (col.k === 'qty') c.numFmt = 'General';
+        if (col.k === 'up' || col.k === 'amt') c.numFmt = '#,##0;-#,##0';
       });
-      let r = 3;
-      const { rows, f: fx, v: fv } = layout(t, 3);
-      rows.forEach((x, idx) => {
-        const v = cells(x), sub = isSub(x);
-        const vals = [x.blank ? '' : x.name, x.blank ? '' : x.spec, x.blank ? '' : x.rem, v.unit, v.qty, v.up, fx[idx] ? { formula: fx[idx], result: fv[idx] || 0 } : v.amt];
-        vals.forEach((val, i) => {
-          const c = ws.getCell(r, i + 1); c.value = val === '' ? null : val; c.font = sub || x.head ? { ...F, bold: true } : F;
-          c.border = { top: hair, bottom: hair, left: thin, right: thin };
-          if (sub) c.fill = SUBFILL; else if (hit(x, ks)) c.fill = HLFILL;
-        });
-        ws.getCell(r, 1).alignment = { indent: Math.max(0, x.lv - 2) };
-        ws.getCell(r, 4).alignment = { horizontal: 'center' };
-        ws.getCell(r, 5).numFmt = 'General';
-        ws.getCell(r, 6).numFmt = '#,##0;-#,##0'; ws.getCell(r, 7).numFmt = '#,##0;-#,##0';
-        r++;
-      });
-      for (let i = 1; i <= 7; i++) { const c = ws.getCell(r - 1 < 3 ? 2 : r - 1, i); c.border = { ...c.border, bottom: thin }; }
-    }
+      ws.getCell(r, 1).alignment = { indent: Math.max(0, x.lv - 2) };
+      r++;
+    });
+    for (let i = 1; i <= N; i++) { const c = ws.getCell(r - 1 < 3 ? 2 : r - 1, i); c.border = { ...c.border, bottom: thin }; }
     return wb.xlsx.writeBuffer();
   }
-  return { parse, build, layout, keys, hit, cells, isSub, isNote, sheetName };
+  return { parse, build, layout, columns, tradeTitle, keys, hit, cells, isSub, isNote, sheetName };
 })();
 if (typeof module !== 'undefined') module.exports = KX;
 </script>
@@ -262,6 +273,7 @@ const today = () => { const t = new Date(); return `${t.getFullYear()}-${String(
 let data = null, fname = '', picked = new Set(), cur = -1, downloads = null;
 if (window.claude && claude.use) claude.use('downloads').then(d => { downloads = d; }).catch(() => {});
 
+const opts = () => ({ rem: $('cRem').checked, price: $('cPrice').checked });
 function err(m) { const e = $('err'); e.textContent = m || ''; e.style.display = m ? 'block' : 'none'; }
 async function load(f) {
   err('');
@@ -270,7 +282,7 @@ async function load(f) {
     fname = f.name.replace(/\.(kcd|k9d)$/i, '');
     $('fn').textContent = `${f.name}　（${data.count.toLocaleString()}行・階層1 ${data.trades.length}行）`;
     $('drop').classList.add('done');
-    $('pname').value = data.project; $('odate').value = today();
+    $('pname').value = data.project; $('odate').value = today(); $('xname').value = fname;
     $('set').hidden = false; $('main').hidden = false;
     picked = new Set(); cur = -1; renderList(); renderPv();
   } catch (e) { err(e.message); }
@@ -288,9 +300,11 @@ function renderPv() {
   if (cur < 0) { $('pvh').textContent = '明細プレビュー'; $('pv').innerHTML = '<div class="empty-st">工種名をクリックすると、出力される明細をここに表示します</div>'; return; }
   const t = data.trades[cur];
   $('pvh').textContent = `明細プレビュー：${t.head.name}`;
-  $('pv').innerHTML = `<table><thead><tr><th>名称</th><th>規格</th><th>備考</th><th>単位</th><th>数量</th><th>単価</th><th>金額</th></tr></thead><tbody>${KX.layout(t).rows.map(x => { const hl = !KX.isSub(x) && KX.hit(x, KX.keys($('hl').value));
+  const C = KX.columns(opts()), ks = KX.keys($('hl').value);
+  $('pv').innerHTML = `<table><thead><tr>${C.map(c => `<th>${c.h}</th>`).join('')}</tr></thead><tbody>${KX.layout(t).rows.map(x => { const hl = !KX.isSub(x) && KX.hit(x, ks);
     const v = KX.cells(x), b = x.blank;
-    return `<tr class="${KX.isSub(x) ? 'sub' : x.head ? 'hd' : ''}${hl ? ' hl' : ''}"><td style="padding-left:${8 + Math.max(0, x.lv - 2) * 16}px">${b ? '' : esc(x.name)}</td><td>${b ? '' : esc(x.spec)}</td><td>${b ? '' : esc(x.rem)}</td><td class="u">${esc(v.unit)}</td><td class="n">${v.qty ?? ''}</td><td class="n">${yen(v.up)}</td><td class="n">${yen(v.amt)}</td></tr>`;
+    const td = { name: `<td style="padding-left:${8 + Math.max(0, x.lv - 2) * 16}px">${b ? '' : esc(x.name)}</td>`, spec: `<td>${b ? '' : esc(x.spec)}</td>`, rem: `<td>${b ? '' : esc(x.rem)}</td>`, unit: `<td class="u">${esc(v.unit)}</td>`, qty: `<td class="n">${v.qty ?? ''}</td>`, up: `<td class="n">${yen(v.up)}</td>`, amt: `<td class="n">${yen(v.amt)}</td>` };
+    return `<tr class="${KX.isSub(x) ? 'sub' : x.head ? 'hd' : ''}${hl ? ' hl' : ''}">${C.map(c => td[c.k]).join('')}</tr>`;
   }).join('')}</tbody></table>`;
 }
 $('list').addEventListener('click', e => {
@@ -304,6 +318,8 @@ $('list').addEventListener('click', e => {
 $('all').onclick = () => { data.trades.forEach((t, i) => t.rows.length && picked.add(i)); renderList(); };
 $('none').onclick = () => { picked.clear(); renderList(); };
 $('showAll').onchange = renderList;
+try { const o = JSON.parse(localStorage.getItem('kcdx-cols') || 'null'); if (o) { $('cRem').checked = !!o.rem; $('cPrice').checked = !!o.price; } } catch (e) {}
+['cRem', 'cPrice'].forEach(id => $(id).addEventListener('change', () => { try { localStorage.setItem('kcdx-cols', JSON.stringify(opts())); } catch (e) {} if (data) renderPv(); }));
 try { $('hl').value = localStorage.getItem('kcdx-hl') || ''; } catch (e) {}
 $('hl').addEventListener('input', () => { try { localStorage.setItem('kcdx-hl', $('hl').value); } catch (e) {} if (data) renderPv(); });
 $('file').onchange = e => e.target.files[0] && load(e.target.files[0]);
@@ -318,15 +334,22 @@ $('out').onclick = async () => {
   const list = [...picked].sort((a, b) => a - b).map(i => data.trades[i]);
   const [y, m, d] = ($('odate').value || today()).split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
-  $('out').disabled = true; $('dlnote').textContent = 'Excelを作成しています…';
+  $('out').disabled = true;
+  const ymd = `${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}`, base = ($('xname').value.trim() || fname || 'KCD');
+  const clean = s => s.replace(/[\\/:*?"<>|]/g, '').trim();
+  const done = [];
   try {
-    const buf = await KX.build(ExcelJS, $('pname').value.trim(), dt, list, $('hl').value);
-    const name = `${fname}_工種別_${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}.xlsx`.replace(/[\\/:*?"<>|]/g, '');
-    const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    if (downloads) { await downloads.save({ filename: name, data: blob }); }
-    else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
-    $('dlnote').textContent = `${name}（${list.length}タブ）を出力しました`;
-  } catch (e) { $('dlnote').textContent = '保存できませんでした：' + (e && e.message ? e.message : e); }
+    for (const [k, t] of list.entries()) {
+      $('dlnote').textContent = `Excelを作成しています…（${k + 1}／${list.length}）`;
+      const buf = await KX.build(ExcelJS, $('pname').value.trim(), dt, t, $('hl').value, opts());
+      const name = clean(`${base}_${KX.tradeTitle(t.head.name)}_${ymd}`) + '.xlsx';
+      const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      if (downloads) { await downloads.save({ filename: name, data: blob }); }
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); await new Promise(r => setTimeout(r, 600)); }
+      done.push(name);
+    }
+    $('dlnote').textContent = `${done.length}ファイルを出力しました：` + done.join('、');
+  } catch (e) { $('dlnote').textContent = (done.length ? done.length + 'ファイル出力後に' : '') + '保存できませんでした：' + (e && e.message ? e.message : e); }
   $('out').disabled = false;
 };
 }
