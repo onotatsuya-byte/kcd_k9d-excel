@@ -34,6 +34,7 @@ h1{font:600 clamp(26px,4vw,40px)/1.1 Outfit,"Noto Sans JP",sans-serif;margin:0 0
 .drop b{font-size:16px}.drop .fn{font-size:14px;color:#5a6b80;overflow-wrap:anywhere}.drop.done{border-style:solid}
 .err{margin-top:12px;background:#fff;color:#b3261e;border-radius:8px;padding:10px 14px;display:none}
 .set{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,1fr);gap:12px;margin-top:14px}
+.set .wide{grid-column:1/-1}.set small{font-size:13px;color:#10223a;opacity:.8}
 .set label{font-size:13px;font-weight:500;display:block}
 .set input{width:100%;font:16px "Noto Sans JP",sans-serif;padding:9px 10px;border-radius:8px;border:1.5px solid #10223a55;background:#fff;color:#10223a}
 @media(max-width:600px){.set{grid-template-columns:1fr}}
@@ -46,6 +47,7 @@ h1{font:600 clamp(26px,4vw,40px)/1.1 Outfit,"Noto Sans JP",sans-serif;margin:0 0
   <div class="set" id="set" hidden>
     <div><label for="pname">工事名称（Excelの左上）</label><input id="pname"></div>
     <div><label for="odate">出力日（Excelの右上）</label><input id="odate" type="date"></div>
+    <div class="wide"><label for="hl">行を薄黄色にする文字（名称・規格・備考に含む行。複数は「、」かスペースで区切る）</label><input id="hl" placeholder="例：■7/27、■8/10"><small>全角・半角の違いは区別しません。前回入れた文字はこの端末に残ります。</small></div>
   </div>
 </div></header>
 
@@ -72,7 +74,7 @@ th{position:sticky;top:0;background:#00d000;color:#06210d;font-weight:500;paddin
 td{padding:4px 8px;border:1px solid var(--line);vertical-align:top}
 td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 td.u{text-align:center;white-space:nowrap}
-tr.sub td{font-weight:700;background:var(--soft)}
+tr.sub td{font-weight:700;background:light-dark(#dce6f1,#1d3350)}tr.hd td{font-weight:700}tr.hl td{background:light-dark(#ffff99,#4a4416)}
 .empty-st{padding:40px 16px;text-align:center;color:var(--mut)}
 </style>
 <main class="band"><div class="wrap main" id="main" hidden>
@@ -152,10 +154,18 @@ const KX = (() => {
   }
   // 小計行の式：同じ階層の明細行を、同等以上の集計行（小計<中計<大計<大大計）まで遡って合計（建築みつも郎の計算と同じ）
   const RANK = { 3: 1, 16: 1, 4: 2, 5: 3, 6: 4 };
-  function subFormulas(rows, first) {
-    const out = [];
+  const tradeTitle = label => sheetName(label, new Set());
+  function calc(rows, first) {
+    const f = [], v = [];
     rows.forEach((r, i) => {
       if (!(r.kind in RANK)) return;
+      if (r.grand) { // 追加した大計：最上位の集計行を足す
+        const take = []; let cov = 0;
+        for (let j = i - 1; j >= 0; j--) { const x = rows[j]; if (x.lv !== r.lv || !(x.kind in RANK)) continue; if (!cov || RANK[x.kind] >= cov) { take.push(j); cov = RANK[x.kind]; } }
+        take.reverse();
+        f[i] = take.length ? take.map(j => `G${j + first}`).join('+') : '0';
+        v[i] = take.reduce((a, j) => a + v[j], 0); return;
+      }
       const L = r.lv, inc = [];
       for (let j = i - 1; j >= 0; j--) {
         const x = rows[j];
@@ -174,16 +184,41 @@ const KX = (() => {
       }
       if (s !== null) parts.push([s, e]);
       const refs = parts.map(([a, b]) => a === b ? `G${a + first}` : `G${a + first}:G${b + first}`);
-      let f = refs.length ? `SUM(${refs.join(',')})` : '0';
-      if (r.kind === 16 && r.qty !== 1) f = `${f}*${r.qty}`;
-      out[i] = f;
+      let fm = refs.length ? `SUM(${refs.join(',')})` : '0', sum = inc.reduce((a, j) => a + (cells(rows[j]).amt || 0), 0);
+      if (r.kind === 16 && r.qty !== 1) { fm = `${fm}*${r.qty}`; sum *= r.qty; }
+      f[i] = fm; v[i] = Math.round(sum * 1e4) / 1e4;
     });
-    return out;
+    return { f, v };
   }
-  async function build(ExcelJS, project, dateObj, picked) {
+  // 出力する行：先頭に「工種名」、最後に小計がなければ【小計】、末尾に【大計】を追加
+  const mk = (o) => Object.assign({ lv: 2, kind: 0, blank: false, name: '', unit: '', spec: '', rem: '', qty: 0, up: 0, amt: 0 }, o);
+  function layout(t, first = 3) {
+    const rows = [mk({ kind: 8, name: `「${tradeTitle(t.head.name)}」`, head: true }), ...t.rows];
+    const L = rows.reduce((m, r) => r.head ? m : Math.min(m, r.lv), 99);
+    if (L < 99) {
+      const top = rows.map((r, i) => ({ r, i })).filter(({ r }) => r.lv === L && !r.head);
+      const lastSub = Math.max(-1, ...top.filter(({ r }) => r.kind in RANK).map(({ i }) => i));
+      const lastDet = Math.max(-1, ...top.filter(({ r }) => !(r.kind in RANK) && !isNote(r) && !r.blank && r.name.trim()).map(({ i }) => i));
+      let end = lastDet;
+      while (end + 1 < rows.length && rows[end + 1].lv > L) end++; // 明細の下位階層も含めた後ろ
+      if (lastDet > lastSub) rows.splice(end + 1, 0, mk({ lv: L, kind: 3, name: '【小計】', synth: true }));
+      const last = [...rows].reverse().find(r => r.lv === L && !isNote(r) && !r.blank && !r.head);
+      if (last && !(last.kind in RANK && RANK[last.kind] >= 3)) rows.push(mk({ lv: L, kind: 5, name: '【大計】', synth: true, grand: true }));
+    }
+    const { f, v } = calc(rows, first);
+    rows.forEach((r, i) => { if (r.synth) r.amt = v[i] || 0; });
+    return { rows, f, v };
+  }
+  // 色付けする文字（全角半角を区別しない）
+  const nz = s => String(s || '').normalize('NFKC').replace(/\s+/g, '');
+  const keys = txt => String(txt || '').split(/[、,，\s]+/).map(nz).filter(Boolean);
+  const hit = (r, ks) => ks.length > 0 && !r.blank && ks.some(k => nz(r.name + '\u0001' + r.spec + '\u0001' + r.rem).includes(k));
+  async function build(ExcelJS, project, dateObj, picked, hlText) {
+    const ks = keys(hlText), HLFILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFF99' } };
     const wb = new ExcelJS.Workbook();
     const F = { name: 'ＭＳ Ｐゴシック', size: 10 };
     const thin = { style: 'thin', color: { argb: 'FF000000' } }, hair = { style: 'hair', color: { argb: 'FF808080' } };
+    const SUBFILL = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCE6F1' } };
     const used = new Set();
     for (const t of picked) {
       const ws = wb.addWorksheet(sheetName(t.head.name, used), { views: [{ state: 'frozen', ySplit: 2 }], pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:2' } });
@@ -195,13 +230,14 @@ const KX = (() => {
         c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00FF00' } }; c.border = { top: thin, bottom: thin, left: thin, right: thin };
       });
       let r = 3;
-      const fx = subFormulas(t.rows, 3);
-      t.rows.forEach((x, idx) => {
-        const v = cells(x);
-        const vals = [x.blank ? '' : x.name, x.blank ? '' : x.spec, x.blank ? '' : x.rem, v.unit, v.qty, v.up, fx[idx] ? { formula: fx[idx], result: v.amt || 0 } : v.amt];
+      const { rows, f: fx, v: fv } = layout(t, 3);
+      rows.forEach((x, idx) => {
+        const v = cells(x), sub = isSub(x);
+        const vals = [x.blank ? '' : x.name, x.blank ? '' : x.spec, x.blank ? '' : x.rem, v.unit, v.qty, v.up, fx[idx] ? { formula: fx[idx], result: fv[idx] || 0 } : v.amt];
         vals.forEach((val, i) => {
-          const c = ws.getCell(r, i + 1); c.value = val === '' ? null : val; c.font = isSub(x) ? { ...F, bold: true } : F;
+          const c = ws.getCell(r, i + 1); c.value = val === '' ? null : val; c.font = sub || x.head ? { ...F, bold: true } : F;
           c.border = { top: hair, bottom: hair, left: thin, right: thin };
+          if (sub) c.fill = SUBFILL; else if (hit(x, ks)) c.fill = HLFILL;
         });
         ws.getCell(r, 1).alignment = { indent: Math.max(0, x.lv - 2) };
         ws.getCell(r, 4).alignment = { horizontal: 'center' };
@@ -213,7 +249,7 @@ const KX = (() => {
     }
     return wb.xlsx.writeBuffer();
   }
-  return { parse, build, cells, isSub, isNote, sheetName };
+  return { parse, build, layout, keys, hit, cells, isSub, isNote, sheetName };
 })();
 if (typeof module !== 'undefined') module.exports = KX;
 </script>
@@ -252,9 +288,9 @@ function renderPv() {
   if (cur < 0) { $('pvh').textContent = '明細プレビュー'; $('pv').innerHTML = '<div class="empty-st">工種名をクリックすると、出力される明細をここに表示します</div>'; return; }
   const t = data.trades[cur];
   $('pvh').textContent = `明細プレビュー：${t.head.name}`;
-  $('pv').innerHTML = `<table><thead><tr><th>名称</th><th>規格</th><th>備考</th><th>単位</th><th>数量</th><th>単価</th><th>金額</th></tr></thead><tbody>${t.rows.map(x => {
+  $('pv').innerHTML = `<table><thead><tr><th>名称</th><th>規格</th><th>備考</th><th>単位</th><th>数量</th><th>単価</th><th>金額</th></tr></thead><tbody>${KX.layout(t).rows.map(x => { const hl = !KX.isSub(x) && KX.hit(x, KX.keys($('hl').value));
     const v = KX.cells(x), b = x.blank;
-    return `<tr class="${KX.isSub(x) ? 'sub' : ''}"><td style="padding-left:${8 + Math.max(0, x.lv - 2) * 16}px">${b ? '' : esc(x.name)}</td><td>${b ? '' : esc(x.spec)}</td><td>${b ? '' : esc(x.rem)}</td><td class="u">${esc(v.unit)}</td><td class="n">${v.qty ?? ''}</td><td class="n">${yen(v.up)}</td><td class="n">${yen(v.amt)}</td></tr>`;
+    return `<tr class="${KX.isSub(x) ? 'sub' : x.head ? 'hd' : ''}${hl ? ' hl' : ''}"><td style="padding-left:${8 + Math.max(0, x.lv - 2) * 16}px">${b ? '' : esc(x.name)}</td><td>${b ? '' : esc(x.spec)}</td><td>${b ? '' : esc(x.rem)}</td><td class="u">${esc(v.unit)}</td><td class="n">${v.qty ?? ''}</td><td class="n">${yen(v.up)}</td><td class="n">${yen(v.amt)}</td></tr>`;
   }).join('')}</tbody></table>`;
 }
 $('list').addEventListener('click', e => {
@@ -268,6 +304,8 @@ $('list').addEventListener('click', e => {
 $('all').onclick = () => { data.trades.forEach((t, i) => t.rows.length && picked.add(i)); renderList(); };
 $('none').onclick = () => { picked.clear(); renderList(); };
 $('showAll').onchange = renderList;
+try { $('hl').value = localStorage.getItem('kcdx-hl') || ''; } catch (e) {}
+$('hl').addEventListener('input', () => { try { localStorage.setItem('kcdx-hl', $('hl').value); } catch (e) {} if (data) renderPv(); });
 $('file').onchange = e => e.target.files[0] && load(e.target.files[0]);
 const dz = $('drop');
 ['dragenter', 'dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('over'); }));
@@ -282,7 +320,7 @@ $('out').onclick = async () => {
   const dt = new Date(Date.UTC(y, m - 1, d));
   $('out').disabled = true; $('dlnote').textContent = 'Excelを作成しています…';
   try {
-    const buf = await KX.build(ExcelJS, $('pname').value.trim(), dt, list);
+    const buf = await KX.build(ExcelJS, $('pname').value.trim(), dt, list, $('hl').value);
     const name = `${fname}_工種別_${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}.xlsx`.replace(/[\\/:*?"<>|]/g, '');
     const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     if (downloads) { await downloads.save({ filename: name, data: blob }); }
